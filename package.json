@@ -59,7 +59,7 @@
     "prepare": "husky"
   },
   "devDependencies": {
-    "@ai-sdk/anthropic": "4.0.111",
+    "@ai-sdk/anthropic": "4.0.112",
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-angular": "21.3.0",
     "@modelcontextprotocol/client": "2.4.0",
