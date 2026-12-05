@@ -17,6 +17,12 @@ export interface AgentFunctionOptions {
   inputSchema?: AiSchema;
   /** The scopes the caller must hold (`caller.scopes`): a call without them is refused before any guard runs. */
   scopes?: readonly string[];
+  /**
+   * Options of the tool definition the provider is sent, by provider, as `ai`'s `tool({ providerOptions })` takes
+   * them: `{ anthropic: { deferLoading: true } }` keeps the tool out of the model's context until its tool search
+   * finds it.
+   */
+  providerOptions?: Record<string, Record<string, any>>;
 }
 
 /**

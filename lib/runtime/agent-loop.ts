@@ -1,5 +1,6 @@
 import type { ModelMessage, UIMessageChunk } from 'ai';
-import { AiBudgetExceededError } from '../errors/ai.errors.js';
+import { AiBudgetExceededError, AiConfigurationError } from '../errors/ai.errors.js';
+import type { AiStepSettings } from '../interfaces/ai-call-options.interface.js';
 import type { AiStep, AiTextResult } from '../interfaces/ai-result.interface.js';
 import type { AiUsage, AiUsageEvent } from '../interfaces/ai-usage.interface.js';
 import { addCost, addUsage, ZERO_USAGE } from '../utils/usage.util.js';
@@ -35,12 +36,13 @@ export async function runLoop(plan: CallPlan, mode: LoopMode, report: (event: Ai
   for (let index = 0; index < plan.maxSteps; index++) {
     assertWithinBudget(plan, usage, cost);
     const conversation = [...messages];
+    const prepared = await prepareStep(plan, index, steps, conversation);
     const run = async (attempt: StepAttempt) => {
       let outcome: StepOutcome & { finish?: UIMessageChunk };
       try {
         outcome = mode.stream
-          ? await streamStep(plan, index, conversation, attempt)
-          : await generateStep(plan, index, conversation, attempt, mode.output);
+          ? await streamStep(plan, index, conversation, attempt, prepared)
+          : await generateStep(plan, index, conversation, attempt, mode.output, prepared);
       } catch (error) {
         // An answer that is not the object still cost its tokens.
         const answered = answeredOutcome(error);
@@ -81,6 +83,33 @@ export async function runLoop(plan: CallPlan, mode: LoopMode, report: (event: Ai
     ...('output' in final && { output: final.output }),
     ...(final.finish && { finish: final.finish }),
   };
+}
+
+/** What the call's `prepareStep` sets for the model call `index`, checked against the call's tools. */
+async function prepareStep(
+  plan: CallPlan,
+  index: number,
+  steps: readonly AiStep[],
+  messages: readonly ModelMessage[],
+): Promise<AiStepSettings | undefined> {
+  if (!plan.prepareStep) {
+    return undefined;
+  }
+  const prepared = (await plan.prepareStep({ stepNumber: index, steps: [...steps], messages: [...messages] })) ?? undefined;
+  const activeTools = prepared?.activeTools;
+  if (activeTools !== undefined) {
+    if (!Array.isArray(activeTools)) {
+      throw new AiConfigurationError('`prepareStep` returned `activeTools` that is not an array of tool names.');
+    }
+    const unknown = activeTools.filter((name) => !plan.tools || !Object.hasOwn(plan.tools, name));
+    if (unknown.length > 0) {
+      throw new AiConfigurationError(
+        `\`prepareStep\` made ${unknown.map((name) => `"${name}"`).join(', ')} active, which the call does not offer: ` +
+          'active tools are among its `tools` and `providerTools`.',
+      );
+    }
+  }
+  return prepared;
 }
 
 /** The usage event of a model call that answered. */

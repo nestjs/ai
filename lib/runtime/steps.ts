@@ -1,5 +1,6 @@
 import { generateText, NoObjectGeneratedError, Output, streamText, type FinishReason, type ModelMessage, type Schema, type UIMessageChunk } from 'ai';
 import { AiOutputError, AiToolError } from '../errors/ai.errors.js';
+import type { AiStepSettings } from '../interfaces/ai-call-options.interface.js';
 import type { AiStep, AiToolCall, AiToolResult } from '../interfaces/ai-result.interface.js';
 import type { ResolvedModel } from '../models/ai-models.service.js';
 import { costOf, toUsage } from '../utils/usage.util.js';
@@ -28,13 +29,22 @@ export function wantsAnotherStep(outcome: StepOutcome): boolean {
   return outcome.step.finishReason === 'tool-calls' && outcome.step.toolResults.length > 0;
 }
 
-function callSettings(plan: CallPlan, model: ResolvedModel, messages: ModelMessage[], attempt: StepAttempt, output?: StepOutput) {
+function callSettings(
+  plan: CallPlan,
+  model: ResolvedModel,
+  messages: ModelMessage[],
+  attempt: StepAttempt,
+  output?: StepOutput,
+  prepared?: AiStepSettings,
+) {
+  const toolChoice = prepared?.toolChoice ?? plan.toolChoice;
   return {
     model: model.model,
     ...(plan.instructions !== undefined && { instructions: plan.instructions }),
     messages,
     ...(plan.tools && { tools: plan.tools }),
-    ...(plan.toolChoice !== undefined && { toolChoice: plan.toolChoice }),
+    ...(prepared?.activeTools && { activeTools: [...prepared.activeTools] }),
+    ...(toolChoice !== undefined && { toolChoice }),
     ...(output && {
       output: Output.object({
         schema: output.schema,
@@ -56,13 +66,16 @@ export async function generateStep(
   messages: ModelMessage[],
   attempt: StepAttempt,
   output?: StepOutput,
+  prepared?: AiStepSettings,
 ): Promise<StepOutcome> {
   const started = performance.now();
   // A tool that starts commits the attempt (`onExecute`): another attempt would run it again.
   plan.running = attempt;
   let result: Awaited<ReturnType<typeof generateText>>;
   try {
-    result = await generateText(callSettings(plan, attempt.model, messages, attempt, output) as Parameters<typeof generateText>[0]);
+    result = await generateText(
+      callSettings(plan, attempt.model, messages, attempt, output, prepared) as Parameters<typeof generateText>[0],
+    );
   } catch (error) {
     // The model answered, and its answer is not the object: no retry or other model is tried.
     if (output && NoObjectGeneratedError.isInstance(error)) {
@@ -131,11 +144,12 @@ export async function streamStep(
   index: number,
   messages: ModelMessage[],
   attempt: StepAttempt,
+  prepared?: AiStepSettings,
 ): Promise<StepOutcome & { finish?: UIMessageChunk }> {
   const emit = (chunk: UIMessageChunk) => attempt.emit(chunk);
   plan.running = attempt;
   try {
-    return await streamAttempt(plan, index, messages, attempt, emit);
+    return await streamAttempt(plan, index, messages, attempt, emit, prepared);
   } finally {
     plan.running = undefined;
   }
@@ -147,11 +161,12 @@ async function streamAttempt(
   messages: ModelMessage[],
   attempt: StepAttempt,
   emit: (chunk: UIMessageChunk) => void,
+  prepared?: AiStepSettings,
 ): Promise<StepOutcome & { finish?: UIMessageChunk }> {
   const started = performance.now();
   let failure: unknown;
   const result = streamText({
-    ...callSettings(plan, attempt.model, messages, attempt),
+    ...callSettings(plan, attempt.model, messages, attempt, undefined, prepared),
     // Errors are read from the chunks; `ai` would log them to the console.
     onError: () => {},
   } as Parameters<typeof streamText>[0]);

@@ -35,6 +35,7 @@ export interface CallPlan extends PolicyPlan {
   messages: ModelMessage[];
   tools?: ToolSet;
   toolChoice?: AiToolChoice;
+  prepareStep?: AiCallOptions['prepareStep'];
   caller: AiCaller;
   listeners: Array<(event: AiUsageEvent) => void | Promise<void>>;
   settingsFor(model: ResolvedModel): GenerationSettings;
@@ -85,12 +86,17 @@ export function createCallPlan(
   // A streamed answer carries the agent functions' progress, as transient data chunks `useChat()` hands to `onData`.
   const onProgress = (progress: AiToolProgress) =>
     plan.running?.emit({ type: 'data-tool-progress', id: progress.toolCallId, data: progress, transient: true });
-  const selected = options.tools?.length
-    ? tools.select(options.tools, { caller, onExecute, onProgress, execute: toolExecution })
-    : undefined;
+  const selected = withProviderTools(
+    options.tools?.length ? tools.select(options.tools, { caller, onExecute, onProgress, execute: toolExecution }) : undefined,
+    options.providerTools,
+  );
   const maxSteps = options.maxSteps ?? defaults.maxSteps ?? DEFAULT_MAX_STEPS;
   if (!Number.isInteger(maxSteps) || maxSteps < 1) {
     throw new AiConfigurationError(`\`maxSteps\` must be a whole number of at least 1. Got ${String(maxSteps)}.`);
+  }
+
+  if (options.prepareStep !== undefined && typeof options.prepareStep !== 'function') {
+    throw new AiConfigurationError('`prepareStep` is a function, called before each model call.');
   }
 
   const budget = options.budget ?? defaults.budget;
@@ -119,6 +125,7 @@ export function createCallPlan(
     messages: messagesOf(options),
     ...(selected && { tools: selected }),
     ...(options.toolChoice !== undefined && { toolChoice: options.toolChoice }),
+    ...(options.prepareStep && { prepareStep: options.prepareStep }),
     caller,
     listeners: [moduleOptions.onUsage, options.onUsage].filter((listener) => typeof listener === 'function'),
     source: options.label ?? 'AiService',
@@ -153,6 +160,35 @@ export function createCallPlan(
       return settings;
     },
   } satisfies Omit<CallPlan, 'running'>);
+}
+
+/** The agent functions' tools, and the provider tools after them. Only tools the provider runs are accepted. */
+function withProviderTools(selected: ToolSet | undefined, providerTools: AiCallOptions['providerTools']): ToolSet | undefined {
+  if (providerTools === undefined) {
+    return selected;
+  }
+  if (typeof providerTools !== 'object' || providerTools === null || Array.isArray(providerTools)) {
+    throw new AiConfigurationError(
+      '`providerTools` maps names to tools the provider runs, e.g. { toolSearch: anthropic.tools.toolSearchBm25_20251119() }.',
+    );
+  }
+  const merged: ToolSet = { ...selected };
+  for (const [name, tool] of Object.entries(providerTools)) {
+    const { type, isProviderExecuted } = (tool ?? {}) as { type?: string; isProviderExecuted?: boolean };
+    if (type !== 'provider' || isProviderExecuted !== true) {
+      throw new AiConfigurationError(
+        `\`providerTools\` takes tools the provider runs, and "${name}" is not one. A tool the application runs is an ` +
+          'agent function (@AgentFunction()), listed in `tools`.',
+      );
+    }
+    if (Object.hasOwn(merged, name)) {
+      throw new AiConfigurationError(
+        `"${name}" is both an agent function in \`tools\` and a provider tool. Give the provider tool another name.`,
+      );
+    }
+    merged[name] = tool as unknown as ToolSet[string];
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
 }
 
 function fallbacks(
