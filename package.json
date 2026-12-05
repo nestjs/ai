@@ -68,7 +68,7 @@
     "@nestjs/authorization": "1.0.0",
     "@nestjs/common": "12.6.3",
     "@nestjs/core": "12.6.3",
-    "@nestjs/mcp": "^0.0.5",
+    "@nestjs/mcp": "^1.0.0",
     "@nestjs/platform-express": "12.6.3",
     "@nestjs/platform-fastify": "12.6.3",
     "@nestjs/platform-node": "12.6.3",
