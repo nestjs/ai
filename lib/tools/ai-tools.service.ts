@@ -21,6 +21,8 @@ export interface AiToolEntry {
   name: string;
   description?: string;
   scopes?: string[];
+  /** The options of its tool definition, by provider. */
+  providerOptions?: Record<string, Record<string, any>>;
   /** The `ai` schema of its arguments. */
   inputSchema: Schema<unknown>;
   handler: AiToolHandler;
@@ -99,6 +101,7 @@ export class AiTools implements OnModuleInit {
       tools[entry.name] = {
         ...(entry.description !== undefined && { description: entry.description }),
         inputSchema: entry.inputSchema,
+        ...(entry.providerOptions && { providerOptions: entry.providerOptions }),
         ...(execute && {
           execute: (input: unknown, options: { toolCallId: string; messages: unknown[]; abortSignal?: AbortSignal }) => {
             onExecute?.();
@@ -272,6 +275,7 @@ export class AiTools implements OnModuleInit {
           name,
           ...(definition.description !== undefined && { description: definition.description }),
           ...(definition.scopes?.length && { scopes: [...definition.scopes] }),
+          ...(definition.providerOptions && { providerOptions: definition.providerOptions }),
           inputSchema: definition.inputSchema
             ? toModelSchema(definition.inputSchema, `${where} inputSchema`, { object: true })
             : (EMPTY_OBJECT_SCHEMA as Schema<unknown>),
