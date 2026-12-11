@@ -4,6 +4,7 @@
  */
 import * as z from 'zod';
 import { Logger } from '@nestjs/common';
+import { createGateway } from 'ai';
 import type { TestingModule } from '@nestjs/testing';
 import {
   AiBudgetExceededError,
@@ -145,6 +146,26 @@ describe('model calls', () => {
       expect(result.text).toBe('third time');
       expect(result.steps[0]!.attempts).toBe(3);
       expect(model.calls).toHaveLength(3);
+    });
+
+    it('retries what the AI Gateway marks retryable, after its retry-after', async () => {
+      // A gateway id's model fails with the gateway's own errors (GatewayRateLimitError), the provider's response their cause.
+      const responses = [
+        Response.json({ error: { message: 'Rate limited', type: 'rate_limit_exceeded' } }, { status: 429, headers: { 'retry-after': '2' } }),
+        Response.json({ content: [{ type: 'text', text: 'after the wait' }], finishReason: { unified: 'stop', raw: 'stop' }, usage: { inputTokens: { total: 1 }, outputTokens: { total: 1 } }, warnings: [] }),
+      ];
+      const fetch = vi.fn(async () => responses.shift()!);
+      const gateway = createGateway({ apiKey: 'test', fetch });
+      const { moduleRef: ref, ai } = await createAi({ models: { default: gateway('openai/gpt-5') }, defaults: { retry: noWait } });
+      moduleRef = ref;
+
+      vi.useFakeTimers();
+      const generation = ai.generateText({ prompt: 'Hi' });
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await generation).text).toBe('after the wait');
+      expect(fetch).toHaveBeenCalledTimes(2);
     });
 
     it('does not retry a client error, and reports every attempt', async () => {

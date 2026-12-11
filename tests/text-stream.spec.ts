@@ -120,6 +120,17 @@ describe('streamText()', () => {
     expect((await answer.steps)[0]!.attempts).toBe(2);
   });
 
+  it('retries an error the stream reports before its first chunk, which the provider marks retryable', async () => {
+    // Anthropic's `overloaded_error` event, sent after the response started: `ai` reports it as a StreamProviderError.
+    const model = new FakeModel([{ streamError: { type: 'overloaded_error', message: 'Overloaded' } }, 'second attempt']);
+    const { moduleRef: ref, ai } = await createAi({ models: { default: model }, defaults: { retry: { attempts: 2, backoff: { delay: 0 } } } });
+    moduleRef = ref;
+
+    const answer = ai.streamText({ prompt: 'Hi' });
+    expect(await answer.text).toBe('second attempt');
+    expect((await answer.steps)[0]!.attempts).toBe(2);
+  });
+
   it('falls back to another model before the first chunk, and reports each model call', async () => {
     const events: AiUsageEvent[] = [];
     const { moduleRef: ref, ai } = await createAi({

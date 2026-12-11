@@ -251,12 +251,15 @@ function retryPolicy(model: PolicyModel, retry: RetryOptions, namespace: string)
   });
 }
 
-/** What is retried by default: what the provider marks retryable (with network failures), and timeouts. */
+/**
+ * What is retried by default: what the provider marks retryable (with network failures), and timeouts. `ai` marks
+ * more than its `APICallError`: the AI Gateway's errors, and the error a stream reports after it started.
+ */
 export function isRetryable(error: unknown): boolean {
   if (error instanceof ResilienceTimeoutError) {
     return true;
   }
-  return APICallError.isInstance(error) && error.isRetryable;
+  return error instanceof Error && (error as { isRetryable?: unknown }).isRetryable === true;
 }
 
 function isFallbackable(error: unknown): boolean {
@@ -299,12 +302,13 @@ function exponential(
   }
 }
 
-/** The provider's `retry-after-ms` or `retry-after`, in milliseconds. */
+/** The provider's `retry-after-ms` or `retry-after`, in milliseconds. An AI Gateway error has its response as its cause. */
 function retryAfter(error: unknown): number | undefined {
-  if (!APICallError.isInstance(error) || !error.responseHeaders) {
+  const response = APICallError.isInstance(error) ? error : (error as { cause?: unknown } | null)?.cause;
+  if (!APICallError.isInstance(response) || !response.responseHeaders) {
     return undefined;
   }
-  const headers = Object.fromEntries(Object.entries(error.responseHeaders).map(([name, value]) => [name.toLowerCase(), value]));
+  const headers = Object.fromEntries(Object.entries(response.responseHeaders).map(([name, value]) => [name.toLowerCase(), value]));
   const ms = Number.parseFloat(headers['retry-after-ms'] ?? '');
   if (Number.isFinite(ms) && ms >= 0) {
     return ms;
