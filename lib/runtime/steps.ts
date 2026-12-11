@@ -75,7 +75,7 @@ export async function generateStep(
     }
     throw error;
   } finally {
-    plan.running = undefined;
+    release(plan, attempt);
   }
   const outcome: StepOutcome = {
     step: describeStep(index, attempt.model, {
@@ -137,6 +137,16 @@ export async function streamStep(
   try {
     return await streamAttempt(plan, index, messages, attempt, emit);
   } finally {
+    release(plan, attempt);
+  }
+}
+
+/**
+ * Ends `attempt`'s hold on the step's tools. An attempt that timed out settles after the next one (a retry, a fallback)
+ * has started: that one's tools must still commit it.
+ */
+function release(plan: CallPlan, attempt: StepAttempt): void {
+  if (plan.running === attempt) {
     plan.running = undefined;
   }
 }
