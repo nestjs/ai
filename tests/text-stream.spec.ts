@@ -201,6 +201,19 @@ describe('streamText()', () => {
     expect((await ai.generateText({ model: model2, prompt: 'Count', tools: ['count'] })).toolResults[0]!.output).toEqual({ counted: 2 });
   });
 
+  it("streams the progress of a fallback model's tool, after a model that timed out", async () => {
+    const primary = new FakeModel(() => ({ text: 'Too late', delay: 5_000 }));
+    const backup = new FakeModel([{ toolCalls: [{ name: 'count' }] }, 'Counted.']);
+    const { moduleRef: ref, ai } = await createAi(
+      { models: { default: { model: primary, fallback: 'backup', timeout: 30, retry: false }, backup } },
+      { providers: [StockTools] },
+    );
+    moduleRef = ref;
+
+    const chunks = parseSse(await ai.streamText({ prompt: 'Count the stock', tools: ['count'] }).toUIMessageStreamResponse({ keepAlive: false }).text());
+    expect(chunks.filter((chunk) => (chunk as { type: string }).type === 'data-tool-progress')).toHaveLength(2);
+  });
+
   it('throws mistakes in its options at once, before anything is sent', async () => {
     const model = new FakeModel([]);
     const { moduleRef: ref, ai } = await createAi({ models: { default: model } });

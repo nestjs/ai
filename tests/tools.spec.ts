@@ -380,6 +380,28 @@ describe('the registry of agent functions', () => {
     await moduleRef.close();
   });
 
+  it('does not time out the agent function of a fallback model that took over from a timed-out one', async () => {
+    const primary = new FakeModel(() => ({ text: 'Too late', delay: 5_000 }));
+    // Asks for the tool until it reads its result: an attempt made again calls it again.
+    const backup = new FakeModel((call) => (call.toolResults.length > 0 ? String(call.toolResults[0]!.output) : { toolCalls: [{ name: 'slow' }] }));
+    const { moduleRef, ai } = await createAi(
+      {
+        models: {
+          default: { model: primary, fallback: 'backup', timeout: 30, retry: false },
+          backup: { model: backup, timeout: 50, retry: { attempts: 2, backoff: { delay: 0 } } },
+        },
+      },
+      { providers: [JobTools] },
+    );
+
+    const result = await ai.generateText({ prompt: 'Go', tools: ['slow'] });
+    expect(result.text).toBe('finally');
+    // Each step: the primary's attempt, timed out, then the fallback's.
+    expect(result.steps.map((step) => step.attempts)).toEqual([2, 2]);
+    expect(backup.calls).toHaveLength(2);
+    await moduleRef.close();
+  });
+
   // Both packages wrap the method with Nest's ExternalContextCreator, whose own cache would give its parameter
   // decorators the context type of whichever wrapped it first. Both import orders, so that each package goes first.
   it.each([
