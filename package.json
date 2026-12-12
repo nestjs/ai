@@ -63,7 +63,7 @@
     "@commitlint/cli": "21.3.0",
     "@commitlint/config-angular": "21.3.0",
     "@modelcontextprotocol/client": "2.5.0",
-    "@modelcontextprotocol/server": "2.4.0",
+    "@modelcontextprotocol/server": "2.5.0",
     "@nestjs/authentication": "1.0.0",
     "@nestjs/authorization": "1.0.0",
     "@nestjs/common": "12.6.3",
