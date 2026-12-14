@@ -370,4 +370,26 @@ describe('streamText()', () => {
     expect(res.listenerCount('close')).toBe(0);
     await expect(answer.result).rejects.toBe(error);
   });
+
+  it.each(['pipeUIMessageStreamToResponse', 'pipeTextStreamToResponse'] as const)(
+    '%s resolves, with nothing sent, when the browser goes away before the first chunk',
+    async (method) => {
+      const model = new FakeModel(() => ({ text: 'An answer the user will not wait for', delay: 5_000 }));
+      const { moduleRef: ref, ai } = await createAi({ models: { default: model } });
+      moduleRef = ref;
+      const answer = ai.streamText({ prompt: 'Hi' });
+      const res = response();
+
+      const sending = answer[method](res);
+      await vi.waitFor(() => expect(model.calls).toHaveLength(1));
+      res.emit('close');
+
+      // Nothing for the route's exception filters to answer: the browser is gone, as after the first chunk.
+      await expect(sending).resolves.toBeUndefined();
+      expect(model.lastCall!.options.abortSignal?.aborted).toBe(true);
+      expect(res.writeHead).not.toHaveBeenCalled();
+      expect(res.listenerCount('close')).toBe(0);
+      await expect(answer.result).rejects.toThrow('The stream was cancelled');
+    },
+  );
 });

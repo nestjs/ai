@@ -172,8 +172,8 @@ export class AiTextStream {
 
   /**
    * Sends the UI message stream to the browser, as server-sent events, on the response `@Res()` injects (Express,
-   * Fastify or the Node adapter). Resolves when the stream has been sent. A call that fails before its first chunk
-   * rejects instead, with nothing sent, so the route's exception filters answer it.
+   * Fastify or the Node adapter). Resolves when the stream has been sent, or the browser went away. A call that fails
+   * before its first chunk rejects instead, with nothing sent, so the route's exception filters answer it.
    */
   async pipeUIMessageStreamToResponse(response: unknown, options: AiStreamResponseOptions = {}): Promise<void> {
     await this.send(response, () => this.toUIMessageStreamResponse(options));
@@ -211,8 +211,10 @@ export class AiTextStream {
 
   private async send(platformResponse: unknown, create: () => Response): Promise<void> {
     const node = toNodeResponse(platformResponse);
+    let left = false;
     const gone = () => {
       if (!node.res.writableFinished) {
+        left = true;
         this.abort();
       }
     };
@@ -223,7 +225,10 @@ export class AiTextStream {
       await writeWebResponse(create(), node.res);
     } catch (error) {
       this.abort(error);
-      throw error;
+      // A browser that went away before the first chunk has nobody left to answer, as one that goes away after it.
+      if (!left) {
+        throw error;
+      }
     } finally {
       node.res.off('close', gone);
     }
