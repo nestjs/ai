@@ -295,6 +295,24 @@ describe('streamText()', () => {
     expect(res.end).toHaveBeenCalledOnce();
   });
 
+  it('flushes each chunk as it is written, which compression middleware holds until then', async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: {"type":"start"}\n\n'));
+        controller.enqueue(new TextEncoder().encode('data: {"type":"text-delta"}\n\n'));
+        controller.close();
+      },
+    });
+    // `compression` adds flush() to the response: what is written stays in its buffer until it is called.
+    const res = Object.assign(response(), { flush: vi.fn() });
+    await writeWebResponse(new Response(body), res as unknown as ServerResponse);
+    const order = [
+      ...res.write.mock.invocationCallOrder.map((at) => ({ at, call: 'write' })),
+      ...res.flush.mock.invocationCallOrder.map((at) => ({ at, call: 'flush' })),
+    ].sort((a, b) => a.at - b.at);
+    expect(order.map(({ call }) => call)).toEqual(['write', 'flush', 'write', 'flush']);
+  });
+
   it('removes a pending drain listener and cancels the body on disconnect', async () => {
     const cancel = vi.fn();
     const body = new ReadableStream<Uint8Array>({

@@ -47,8 +47,9 @@ export function toNodeResponse(response: unknown): { res: ServerResponse; open()
 }
 
 /**
- * Writes `response` to the Node response: status and headers, then the body as it streams, respecting backpressure.
- * A client that goes away cancels the body (which aborts the call that produces it).
+ * Writes `response` to the Node response: status and headers, then the body as it streams, each chunk flushed (for
+ * compression middleware), respecting backpressure. A client that goes away cancels the body (which aborts the call
+ * that produces it).
  */
 export async function writeWebResponse(response: Response, res: ServerResponse): Promise<void> {
   if (res.headersSent || res.destroyed) {
@@ -99,7 +100,11 @@ export async function writeWebResponse(response: Response, res: ServerResponse):
       if (next.done || gone) {
         break;
       }
-      if (!res.write(next.value)) {
+      const written = res.write(next.value);
+      // Compression middleware (`compression`) holds what is written until `flush()`: without it, the browser would
+      // get the whole stream at its end. The AI SDK's own pipe functions flush each chunk too.
+      (res as ServerResponse & { flush?: () => void }).flush?.();
+      if (!written) {
         await new Promise<void>((resolve) => {
           release = resolve;
           res.once('drain', resolve);
