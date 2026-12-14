@@ -11,6 +11,7 @@ import * as z from 'zod';
 import { AgentFunction, AiConfigurationError, AiModelError, type AgentFunctionContext, type AiUsageEvent } from '../lib/index.js';
 import { FakeModel, providerError } from '../lib/testing/index.js';
 import { readUIMessageStream, type UIMessage } from 'ai';
+import * as aiSdk from 'ai';
 import { createAi } from './support/module.js';
 import { parseSse, typesOf } from './support/sse.js';
 
@@ -120,7 +121,8 @@ describe('streamText()', () => {
     expect((await answer.steps)[0]!.attempts).toBe(2);
   });
 
-  it('retries an error the stream reports before its first chunk, which the provider marks retryable', async () => {
+  // `ai` reports such an event as a StreamProviderError since 7.1; before that, it stays a plain object nothing retries.
+  it.runIf('StreamProviderError' in aiSdk)('retries an error the stream reports before its first chunk, which the provider marks retryable', async () => {
     // Anthropic's `overloaded_error` event, sent after the response started: `ai` reports it as a StreamProviderError.
     const model = new FakeModel([{ streamError: { type: 'overloaded_error', message: 'Overloaded' } }, 'second attempt']);
     const { moduleRef: ref, ai } = await createAi({ models: { default: model }, defaults: { retry: { attempts: 2, backoff: { delay: 0 } } } });
