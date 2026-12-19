@@ -166,8 +166,10 @@ async function streamAttempt(
 ): Promise<StepOutcome & { finish?: UIMessageChunk }> {
   const started = performance.now();
   let failure: unknown;
+  const chunkMs = plan.chunkTimeouts.get(attempt.model);
   const result = streamText({
     ...callSettings(plan, attempt.model, messages, attempt),
+    ...(chunkMs !== undefined && { timeout: { chunkMs } }),
     // Errors are read from the chunks; `ai` would log them to the console.
     onError: () => {},
   } as Parameters<typeof streamText>[0]);

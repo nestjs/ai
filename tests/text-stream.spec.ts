@@ -6,6 +6,7 @@ import { EventEmitter, once } from 'node:events';
 import { createServer, get, type ServerResponse } from 'node:http';
 import { writeWebResponse } from '../lib/http/node-response.util.js';
 import { Injectable, Logger } from '@nestjs/common';
+import { ResiliencePolicy, RetryPolicy } from '@nestjs/resilience';
 import type { TestingModule } from '@nestjs/testing';
 import { createAnthropic } from '@ai-sdk/anthropic';
 import * as z from 'zod';
@@ -28,6 +29,12 @@ class StockTools {
     await ctx.reportProgress(1, 2, 'Aisle 1');
     await ctx.reportProgress(2, 2, 'Aisle 2');
     return { counted: 2 };
+  }
+
+  @AgentFunction({ description: 'Takes its time' })
+  async slow() {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return 'finished';
   }
 }
 
@@ -213,6 +220,59 @@ describe('streamText()', () => {
 
     expect(await ai.streamText({ prompt: 'Hi', timeout: 200 }).text).toBe('thought through');
     expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails a stream that stalls for `chunkTimeout` after its first chunk, without a retry', async () => {
+    const model = new FakeModel(() => ({ text: 'half an answer', chunkDelay: 100 }));
+    const { moduleRef: ref, ai } = await createAi({ models: { default: model }, defaults: { retry: { attempts: 2, backoff: { delay: 0 } } } });
+    moduleRef = ref;
+
+    const answer = ai.streamText({ prompt: 'Hi', chunkTimeout: 20 });
+    await expect(answer.text).rejects.toMatchObject({
+      name: 'AiModelError',
+      message: expect.stringContaining('Chunk timeout of 20ms exceeded'),
+    });
+    expect(model.calls).toHaveLength(1);
+  });
+
+  it('restarts `chunkTimeout` with every chunk', async () => {
+    const model = new FakeModel([{ text: 'slow but steady progress here', chunkDelay: 50 }]);
+    const { moduleRef: ref, ai } = await createAi({ models: { default: model } });
+    moduleRef = ref;
+
+    // The whole answer takes over 400 ms.
+    expect(await ai.streamText({ prompt: 'Hi', chunkTimeout: 300 }).text).toBe('slow but steady progress here');
+  });
+
+  it('resolves `chunkTimeout` from the call, the model, then the defaults, next to a `resilience` policy', async () => {
+    const stalling = () => new FakeModel(() => ({ text: 'half an answer', chunkDelay: 100 }));
+    const { moduleRef: ref, ai } = await createAi({
+      models: { default: stalling(), patient: { model: stalling(), chunkTimeout: '5s' } },
+      defaults: { chunkTimeout: 20, resilience: ResiliencePolicy.wrap(new RetryPolicy(false)) },
+    });
+    moduleRef = ref;
+
+    await expect(ai.streamText({ prompt: 'Hi' }).text).rejects.toThrow('Chunk timeout of 20ms exceeded');
+    expect(await ai.streamText({ prompt: 'Hi', model: 'patient' }).text).toBe('half an answer');
+    expect(await ai.streamText({ prompt: 'Hi', chunkTimeout: false }).text).toBe('half an answer');
+  });
+
+  it('rejects an invalid `chunkTimeout` before anything is sent', async () => {
+    const model = new FakeModel(['never sent']);
+    const { moduleRef: ref, ai } = await createAi({ models: { default: model } });
+    moduleRef = ref;
+
+    expect(() => ai.streamText({ prompt: 'Hi', chunkTimeout: 'soon' as never })).toThrow(AiConfigurationError);
+    expect(model.calls).toHaveLength(0);
+  });
+
+  // `ai` stops its chunk timer when the model's response ends since 7.0.136; before that, it runs on while tools do.
+  it.runIf('StreamProviderError' in aiSdk)('does not count the time a tool takes as a stall', async () => {
+    const model = new FakeModel([{ toolCalls: [{ name: 'slow' }] }, 'done']);
+    const { moduleRef: ref, ai } = await createAi({ models: { default: model } }, { providers: [StockTools] });
+    moduleRef = ref;
+
+    expect(await ai.streamText({ prompt: 'Hi', tools: ['slow'], chunkTimeout: 100 }).text).toBe('done');
   });
 
   // `ai` reports such an event as a StreamProviderError since 7.1; before that, it stays a plain object nothing retries.

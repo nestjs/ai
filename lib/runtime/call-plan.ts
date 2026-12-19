@@ -8,6 +8,7 @@ import type { AiUsageEvent } from '../interfaces/ai-usage.interface.js';
 import type { AiModels, ResolvedModel } from '../models/ai-models.service.js';
 import type { AiToolProgress, AiTools } from '../tools/ai-tools.service.js';
 import { assertPolicyLevels, labelOf, resolveModelPolicy, type PolicyLevels, type PolicyPlan, type StepAttempt } from './model-policy.js';
+import { toMilliseconds } from '../utils/duration.util.js';
 import { validateBudget } from '../utils/usage.util.js';
 
 const DEFAULT_MAX_STEPS = 10;
@@ -38,6 +39,8 @@ export interface CallPlan extends PolicyPlan {
   caller: AiCaller;
   listeners: Array<(event: AiUsageEvent) => void | Promise<void>>;
   settingsFor(model: ResolvedModel): GenerationSettings;
+  /** The model's `chunkTimeout` in milliseconds, by model; none without one. */
+  chunkTimeouts: Map<ResolvedModel, number>;
   /**
    * The attempt whose tools may run, set by the step. A tool that starts means the model has answered: the attempt
    * commits (no timeout, retry or fallback from then on), so that no tool runs twice.
@@ -105,6 +108,14 @@ export function createCallPlan(
   // policies, and what the module configures was checked at startup.
   assertPolicyLevels(`Model "${labelOf(primary)}"`, levelsOf(primary));
 
+  const chunkTimeouts = new Map<ResolvedModel, number>();
+  for (const model of chain) {
+    const chunkTimeout = options.chunkTimeout ?? model.settings.chunkTimeout ?? defaults.chunkTimeout ?? false;
+    if (chunkTimeout !== false) {
+      chunkTimeouts.set(model, toMilliseconds(chunkTimeout, 'chunkTimeout'));
+    }
+  }
+
   const policies = new Map<ResolvedModel, ResiliencePolicy | undefined>();
   const pick = <K extends keyof GenerationSettings>(model: ResolvedModel, key: K): GenerationSettings[K] =>
     (options as GenerationSettings)[key] ?? (model.settings as GenerationSettings)[key] ?? (defaults as GenerationSettings)[key];
@@ -120,6 +131,7 @@ export function createCallPlan(
     ...(selected && { tools: selected }),
     ...(options.toolChoice !== undefined && { toolChoice: options.toolChoice }),
     caller,
+    chunkTimeouts,
     listeners: [moduleOptions.onUsage, options.onUsage].filter((listener) => typeof listener === 'function'),
     source: options.label ?? 'AiService',
     fallbackIf: options.fallbackIf ?? (() => true),
