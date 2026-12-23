@@ -688,8 +688,9 @@ describe('model calls', () => {
       const streamed = await ai.streamText({ model: 'streamed', prompt: 'Hi' }).result;
       expect(streamed.text).toBe('{"ok":true}');
 
-      const { object } = await ai.generateObject({ model: 'object', prompt: 'Hi', schema: z.object({ ok: z.boolean() }) });
+      const { object, responseMessages } = await ai.generateObject({ model: 'object', prompt: 'Hi', schema: z.object({ ok: z.boolean() }) });
       expect(object).toEqual({ ok: true });
+      expect(responseMessages.map((message) => message.role)).toEqual(['assistant', 'tool', 'assistant']);
     });
 
     it('stops after a tool that the provider ran itself', async () => {

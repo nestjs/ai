@@ -65,7 +65,7 @@ export async function generateStep(
   try {
     result = await generateText({
       ...callSettings(plan, attempt.model, messages, attempt, output),
-      onStepFinish: (step: StepResult<ToolSet>) => {
+      onStepEnd: (step: StepResult<ToolSet>) => {
         ended = step;
       },
     } as Parameters<typeof generateText>[0]);
