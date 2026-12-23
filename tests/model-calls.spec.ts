@@ -676,6 +676,43 @@ describe('model calls', () => {
       expect(model.calls).toHaveLength(5);
     });
 
+    it('goes on after a tool call that the provider ended with `stop`', async () => {
+      const answers = () => new FakeModel([{ toolCalls: [{ name: 'missing' }], finishReason: 'stop' }, { object: { ok: true } }]);
+      const { moduleRef: ref, ai } = await createAi({ models: { default: answers(), streamed: answers(), object: answers() } });
+      moduleRef = ref;
+
+      const result = await ai.generateText({ prompt: 'Hi' });
+      expect(result.text).toBe('{"ok":true}');
+      expect(result.steps.map((step) => step.finishReason)).toEqual(['tool-calls', 'stop']);
+
+      const streamed = await ai.streamText({ model: 'streamed', prompt: 'Hi' }).result;
+      expect(streamed.text).toBe('{"ok":true}');
+
+      const { object } = await ai.generateObject({ model: 'object', prompt: 'Hi', schema: z.object({ ok: z.boolean() }) });
+      expect(object).toEqual({ ok: true });
+    });
+
+    it('stops after a tool that the provider ran itself', async () => {
+      const model = new FakeModel();
+      model.doGenerate = async () => ({
+        content: [
+          { type: 'tool-call', toolCallId: 'search-1', toolName: 'web_search', input: '{}', providerExecuted: true, dynamic: true },
+          { type: 'tool-result', toolCallId: 'search-1', toolName: 'web_search', result: { hits: 1 }, dynamic: true },
+          { type: 'text', text: 'Found it.' },
+        ],
+        finishReason: { unified: 'stop', raw: 'stop' },
+        usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+        warnings: [],
+      });
+      const { moduleRef: ref, ai } = await createAi({ models: { default: model } });
+      moduleRef = ref;
+
+      const result = await ai.generateText({ prompt: 'Hi' });
+      expect(result).toMatchObject({ text: 'Found it.', finishReason: 'stop' });
+      expect(result.steps).toHaveLength(1);
+      expect(result.toolResults).toHaveLength(1);
+    });
+
     it('stops at maxSteps while the model still asks for tools', async () => {
       const model = new FakeModel(() => ({ toolCalls: [{ name: 'missing' }] }));
       const { moduleRef: ref, ai } = await createAi({ models: { default: model }, defaults: { maxSteps: 3 } });

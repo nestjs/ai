@@ -1,4 +1,4 @@
-import { generateText, NoObjectGeneratedError, Output, streamText, type FinishReason, type ModelMessage, type Schema, type UIMessageChunk } from 'ai';
+import { generateText, NoObjectGeneratedError, Output, streamText, type FinishReason, type ModelMessage, type Schema, type StepResult, type ToolSet, type UIMessageChunk } from 'ai';
 import { AiOutputError, AiToolError } from '../errors/ai.errors.js';
 import type { AiStep, AiToolCall, AiToolResult } from '../interfaces/ai-result.interface.js';
 import type { ResolvedModel } from '../models/ai-models.service.js';
@@ -61,9 +61,26 @@ export async function generateStep(
   // A tool that starts commits the attempt (`onExecute`): another attempt would run it again.
   plan.running = attempt;
   let result: Awaited<ReturnType<typeof generateText>>;
+  let ended: StepResult<ToolSet> | undefined;
   try {
-    result = await generateText(callSettings(plan, attempt.model, messages, attempt, output) as Parameters<typeof generateText>[0]);
+    result = await generateText({
+      ...callSettings(plan, attempt.model, messages, attempt, output),
+      onStepFinish: (step: StepResult<ToolSet>) => {
+        ended = step;
+      },
+    } as Parameters<typeof generateText>[0]);
   } catch (error) {
+    // `ai` reads the object of any answer that ends with `stop`, one that calls tools too.
+    if (output && ended && NoObjectGeneratedError.isInstance(error)) {
+      const outcome: StepOutcome = {
+        step: describeStep(index, attempt.model, ended),
+        responseMessages: [...ended.response.messages] as ModelMessage[],
+        durationMs: performance.now() - started,
+      };
+      if (wantsAnotherStep(outcome)) {
+        return outcome;
+      }
+    }
     // The model answered, and its answer is not the object: no retry or other model is tried.
     if (output && NoObjectGeneratedError.isInstance(error)) {
       const text = error.text ?? '';
@@ -242,7 +259,7 @@ async function streamAttempt(
   };
 }
 
-type ContentPart = { type: string; toolCallId?: string; toolName?: string; input?: unknown; output?: unknown; error?: unknown };
+type ContentPart = { type: string; toolCallId?: string; toolName?: string; input?: unknown; output?: unknown; error?: unknown; providerExecuted?: boolean };
 
 function describeStep(
   index: number,
@@ -251,10 +268,15 @@ function describeStep(
 ): Omit<AiStep, 'attempts'> {
   const toolCalls: AiToolCall[] = [];
   const toolResults: AiToolResult[] = [];
+  let finishReason = result.finishReason;
   for (const part of result.content as ContentPart[]) {
     const call = { toolCallId: part.toolCallId ?? '', toolName: part.toolName ?? '', input: part.input };
     if (part.type === 'tool-call') {
       toolCalls.push(call);
+      // Some OpenAI-compatible servers end an answer that calls tools with `stop`. `ai` runs those tools all the same.
+      if (finishReason === 'stop' && !part.providerExecuted) {
+        finishReason = 'tool-calls';
+      }
     } else if (part.type === 'tool-result') {
       toolResults.push({ ...call, output: part.output });
     } else if (part.type === 'tool-error') {
@@ -269,7 +291,7 @@ function describeStep(
     text: result.text,
     toolCalls,
     toolResults,
-    finishReason: result.finishReason,
+    finishReason,
     usage,
     ...(cost !== undefined && { cost }),
   };
