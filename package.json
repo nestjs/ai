@@ -74,7 +74,7 @@
     "@nestjs/platform-node": "12.7.3",
     "@nestjs/resilience": "1.0.0",
     "@nestjs/testing": "12.7.3",
-    "@nestjs/workflows": "1.0.0",
+    "@nestjs/workflows": "1.0.1",
     "@types/node": "26.6.12",
     "ai": "7.1.15",
     "husky": "9.1.7",
