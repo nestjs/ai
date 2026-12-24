@@ -76,7 +76,7 @@
     "@nestjs/testing": "12.7.6",
     "@nestjs/workflows": "1.0.1",
     "@types/node": "26.6.12",
-    "ai": "7.1.15",
+    "ai": "7.1.20",
     "husky": "9.1.7",
     "lint-staged": "17.7.1",
     "oxlint": "1.98.0",
