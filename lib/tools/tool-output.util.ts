@@ -44,7 +44,8 @@ export function toToolOutput(value: unknown, toolName: string, where: string): u
 }
 
 function toJson(value: unknown): unknown {
-  if (typeof value !== 'object' || value === null) {
+  // A `BigInt` has no JSON: it throws below, on its own as inside an object.
+  if ((typeof value !== 'object' && typeof value !== 'bigint') || value === null) {
     return value;
   }
   return JSON.parse(JSON.stringify(value));
