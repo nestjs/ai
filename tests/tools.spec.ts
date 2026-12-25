@@ -59,6 +59,19 @@ class ReturnsEmptyObservableFilter {
 }
 
 @Injectable()
+class BigIntTools {
+  @AgentFunction({ name: 'count' })
+  count() {
+    return 42n;
+  }
+
+  @AgentFunction({ name: 'nested-count' })
+  nestedCount() {
+    return { count: 42n };
+  }
+}
+
+@Injectable()
 class ObservableFilterTools {
   @AgentFunction({ name: 'observable-result' })
   @UseFilters(ReturnsObservableFilter)
@@ -257,6 +270,28 @@ describe('the registry of agent functions', () => {
     await expect(tools.call('failed', {})).rejects.toMatchObject({ name: 'AiToolError', message: 'Out of stock' });
     expect(await tools.call('stock', {})).toBeNull();
     await expect(tools.call('product', { sku: 1 })).rejects.toThrow('Invalid input: sku: Invalid input: expected string');
+    await moduleRef.close();
+  });
+
+  it('tells the model that a tool failed when it returns a BigInt, nested or not, and goes on', async () => {
+    const model = new FakeModel([
+      { toolCalls: [{ name: 'count' }, { name: 'nested-count' }] },
+      'I could not count them.',
+      { toolCalls: [{ name: 'count' }] },
+      'I could not count them.',
+    ]);
+    const { moduleRef, ai } = await createAi({ models: { default: model } }, { providers: [BigIntTools] });
+
+    const result = await ai.generateText({ prompt: 'How many?', tools: [BigIntTools] });
+    expect(result.toolResults.map(({ toolName, error }) => ({ toolName, error }))).toEqual([
+      { toolName: 'count', error: 'Internal server error' },
+      { toolName: 'nested-count', error: 'Internal server error' },
+    ]);
+    expect(result.text).toBe('I could not count them.');
+
+    const body = await ai.streamText({ prompt: 'How many?', tools: ['count'] }).toUIMessageStreamResponse().text();
+    expect(body).toContain('Internal server error');
+    expect(body).toContain('"finishReason":"stop"');
     await moduleRef.close();
   });
 
