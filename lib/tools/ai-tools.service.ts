@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { DiscoveryService, ExternalContextCreator, MetadataScanner } from '@nestjs/core';
 import { isObservable, lastValueFrom } from 'rxjs';
-import type { Schema, ToolSet } from 'ai';
+import type { Schema, ToolApprovalStatus, ToolSet } from 'ai';
 import { AGENT_FUNCTION_METADATA, AI_CONTEXT_TYPE, AI_MODULE_OPTIONS, AI_PARAMS_METADATA } from '../ai.constants.js';
 import { AiParamsFactory, recordHandlerParams } from '../context/ai-params.js';
 import { AiConfigurationError, AiToolError } from '../errors/ai.errors.js';
@@ -23,6 +23,8 @@ export interface AiToolEntry {
   scopes?: string[];
   /** The options of its tool definition, by provider. */
   providerOptions?: Record<string, Record<string, any>>;
+  /** Whether a call waits for a person's approval. */
+  needsApproval?: AgentFunctionOptions['needsApproval'];
   /** The `ai` schema of its arguments. */
   inputSchema: Schema<unknown>;
   handler: AiToolHandler;
@@ -102,6 +104,11 @@ export class AiTools implements OnModuleInit {
         ...(entry.description !== undefined && { description: entry.description }),
         inputSchema: entry.inputSchema,
         ...(entry.providerOptions && { providerOptions: entry.providerOptions }),
+        // `AiService` passes `toolApproval()` too, which carries the reason; this one is for code that calls `ai` itself.
+        ...(execute &&
+          entry.needsApproval && {
+            needsApproval: async (input: unknown) => (await this.approvalOf(entry, input)) !== undefined,
+          }),
         ...(execute && {
           execute: (input: unknown, options: { toolCallId: string; messages: unknown[]; abortSignal?: AbortSignal }) => {
             onExecute?.();
@@ -111,6 +118,30 @@ export class AiTools implements OnModuleInit {
       } as unknown as ToolSet[string];
     }
     return tools;
+  }
+
+  /** @internal `ai`'s `toolApproval` of the selected agent functions that may need one; `undefined` when none does. */
+  toolApproval(selection: AiToolSelection): Record<string, (input: unknown) => Promise<ToolApprovalStatus | undefined>> | undefined {
+    const entries = this.resolve(selection).filter((entry) => entry.needsApproval);
+    return entries.length > 0
+      ? Object.fromEntries(entries.map((entry) => [entry.name, (input: unknown) => this.approvalOf(entry, input)]))
+      : undefined;
+  }
+
+  /** The approval a call needs, or `undefined` for none. A check that fails asks: nothing says the call is safe. */
+  private async approvalOf({ needsApproval, where }: AiToolEntry, input: unknown): Promise<ToolApprovalStatus | undefined> {
+    let answer: boolean | string | undefined;
+    try {
+      answer = typeof needsApproval === 'function' ? await needsApproval(input) : needsApproval;
+    } catch (error) {
+      this.logger.error(`${where}: needsApproval failed, so the call waits for approval`, (error as Error)?.stack);
+      answer = true;
+    }
+    if (typeof answer === 'string') {
+      // The type of `ai` before 7.0.82 allows no reason here.
+      return { type: 'user-approval', reason: answer as never };
+    }
+    return answer ? 'user-approval' : undefined;
   }
 
   /**
@@ -276,6 +307,7 @@ export class AiTools implements OnModuleInit {
           ...(definition.description !== undefined && { description: definition.description }),
           ...(definition.scopes?.length && { scopes: [...definition.scopes] }),
           ...(definition.providerOptions && { providerOptions: definition.providerOptions }),
+          ...(definition.needsApproval && { needsApproval: definition.needsApproval }),
           inputSchema: definition.inputSchema
             ? toModelSchema(definition.inputSchema, `${where} inputSchema`, { object: true })
             : (EMPTY_OBJECT_SCHEMA as Schema<unknown>),

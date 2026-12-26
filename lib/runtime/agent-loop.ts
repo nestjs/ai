@@ -75,6 +75,7 @@ export async function runLoop(plan: CallPlan, mode: LoopMode, report: (event: Ai
       ...(cost !== undefined && { cost }),
       toolCalls: steps.flatMap((step) => step.toolCalls),
       toolResults: steps.flatMap((step) => step.toolResults),
+      pendingApprovals: final.pendingApprovals,
       responseMessages,
       model: final.step.model,
     },

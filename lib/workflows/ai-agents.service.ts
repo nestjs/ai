@@ -255,8 +255,16 @@ export class AiAgents {
       throw new AiConfigurationError('AiAgents.run() takes options: { prompt } or { messages }, and the rest.');
     }
     const { tools, prompt: _prompt, messages: _messages, ...rest } = options;
-    const names = tools?.length ? this.tools().resolve(tools).map((entry) => entry.name) : [];
+    const entries = tools?.length ? this.tools().resolve(tools) : [];
+    const names = entries.map((entry) => entry.name);
     const approve = options.approve ?? [];
+    for (const { name, needsApproval } of entries) {
+      if (needsApproval && !approve.includes(name)) {
+        throw new AiConfigurationError(
+          `"${name}" has \`needsApproval\`, which durable runs don't evaluate: list it in \`approve\`, so that its calls wait.`,
+        );
+      }
+    }
     for (const name of approve) {
       if (!names.includes(name)) {
         throw new AiConfigurationError(`\`approve\` names "${name}", which is not one of the run's \`tools\`.`);
@@ -356,6 +364,8 @@ function resultOf(state: AgentState): AiTextResult {
     ...(state.cost !== undefined && { cost: state.cost }),
     toolCalls: state.steps.flatMap((step) => step.toolCalls),
     toolResults: state.steps.flatMap((step) => step.toolResults),
+    // A run waits for its approvals before it goes on.
+    pendingApprovals: [],
     responseMessages: state.responseMessages,
     model: final.model,
   };

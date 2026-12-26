@@ -23,6 +23,18 @@ export interface AgentFunctionOptions {
    * `{ anthropic: { deferLoading: true } }` keeps it out of the model's context until its tool search finds it.
    */
   providerOptions?: Record<string, Record<string, any>>;
+  /**
+   * Whether a call waits for a person's approval before the method runs: `true`, or a function of the validated input,
+   * which returns whether to ask, or a string to ask with that reason. `generateText()` and `streamText()` end while a
+   * call waits (`pendingApprovals`), and the next call, with a `tool-approval-response` in its `messages`, runs or
+   * denies it. The function is evaluated again then, so it must change nothing; one that throws asks. Durable runs
+   * don't evaluate it: they list the functions that wait in `approve`. The reason needs `ai` 7.0.82 or later. Default:
+   * `false`.
+   *
+   * An approval is only as trustworthy as the conversation it is in: a browser that sends the whole history can forge
+   * one. Keep the history on the server, and take only the person's answer from the request.
+   */
+  needsApproval?: boolean | ((input: any) => boolean | string | Promise<boolean | string>);
 }
 
 /**

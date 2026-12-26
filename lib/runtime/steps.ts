@@ -1,6 +1,6 @@
 import { generateText, NoObjectGeneratedError, Output, streamText, type FinishReason, type ModelMessage, type Schema, type UIMessageChunk } from 'ai';
 import { AiOutputError, AiToolError } from '../errors/ai.errors.js';
-import type { AiStep, AiToolCall, AiToolResult } from '../interfaces/ai-result.interface.js';
+import type { AiPendingToolCall, AiStep, AiToolCall, AiToolResult } from '../interfaces/ai-result.interface.js';
 import type { ResolvedModel } from '../models/ai-models.service.js';
 import { costOf, toUsage } from '../utils/usage.util.js';
 import type { StepAttempt } from './model-policy.js';
@@ -9,6 +9,8 @@ import type { CallPlan } from './call-plan.js';
 /** One model call's outcome, as the loop reads it. */
 export interface StepOutcome {
   step: Omit<AiStep, 'attempts'>;
+  /** The tool calls that wait for a person's approval. */
+  pendingApprovals: AiPendingToolCall[];
   /** The assistant (and tool) messages the step added to the conversation. */
   responseMessages: ModelMessage[];
   /** The parsed answer, for structured output on a final step. */
@@ -23,9 +25,9 @@ export interface StepOutput {
   description?: string;
 }
 
-/** Whether the loop goes on after a step: the model asked for tools, and they ran. */
+/** Whether the loop goes on after a step: the model asked for tools, they ran, and none waits for approval. */
 export function wantsAnotherStep(outcome: StepOutcome): boolean {
-  return outcome.step.finishReason === 'tool-calls' && outcome.step.toolResults.length > 0;
+  return outcome.step.finishReason === 'tool-calls' && outcome.step.toolResults.length > 0 && outcome.pendingApprovals.length === 0;
 }
 
 function callSettings(plan: CallPlan, model: ResolvedModel, messages: ModelMessage[], attempt: StepAttempt, output?: StepOutput) {
@@ -34,6 +36,7 @@ function callSettings(plan: CallPlan, model: ResolvedModel, messages: ModelMessa
     ...(plan.instructions !== undefined && { instructions: plan.instructions }),
     messages,
     ...(plan.tools && { tools: plan.tools }),
+    ...(plan.toolApproval && { toolApproval: plan.toolApproval }),
     ...(plan.toolChoice !== undefined && { toolChoice: plan.toolChoice }),
     ...(output && {
       output: Output.object({
@@ -69,6 +72,7 @@ export async function generateStep(
       const text = error.text ?? '';
       throw answeredWith(toOutputError(error, text), {
         step: describeStep(index, attempt.model, { text, content: [], finishReason: error.finishReason ?? 'other', usage: error.usage }),
+        pendingApprovals: [],
         responseMessages: [],
         durationMs: performance.now() - started,
       });
@@ -84,10 +88,11 @@ export async function generateStep(
       finishReason: result.finishReason,
       usage: result.usage,
     }),
+    pendingApprovals: pendingApprovalsOf(result.content),
     responseMessages: [...result.responseMessages] as ModelMessage[],
     durationMs: performance.now() - started,
   };
-  if (output && !wantsAnotherStep(outcome)) {
+  if (output && !wantsAnotherStep(outcome) && outcome.pendingApprovals.length === 0) {
     try {
       outcome.output = result.output;
     } catch (error) {
@@ -236,10 +241,23 @@ async function streamAttempt(
   ]);
   return {
     step: describeStep(index, attempt.model, { text, content, finishReason, usage }),
+    pendingApprovals: pendingApprovalsOf(content),
     responseMessages: [...responseMessages] as ModelMessage[],
     durationMs: performance.now() - started,
     ...(finish && { finish }),
   };
+}
+
+function pendingApprovalsOf(content: ReadonlyArray<{ type: string }>): AiPendingToolCall[] {
+  return (content as ReadonlyArray<{ type: string; approvalId: string; reason?: string; toolCall: AiToolCall }>)
+    .filter((part) => part.type === 'tool-approval-request')
+    .map(({ approvalId, reason, toolCall: { toolCallId, toolName, input } }) => ({
+      approvalId,
+      toolCallId,
+      toolName,
+      input,
+      ...(reason !== undefined && { reason }),
+    }));
 }
 
 type ContentPart = { type: string; toolCallId?: string; toolName?: string; input?: unknown; output?: unknown; error?: unknown };
