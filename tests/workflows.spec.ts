@@ -135,6 +135,20 @@ describe('durable agent runs', () => {
     expect(model.calls[0]!.instructions).toBe('You handle refund requests of the cat store.');
   });
 
+  it('goes on after a tool call that the provider ended with `stop`', async () => {
+    const model = new FakeModel([
+      { toolCalls: [{ name: 'find-order', input: { orderId: 'ord_1' } }], finishReason: 'stop' },
+      'It was delivered.',
+    ]);
+    const { client, worker } = await boot(model);
+
+    await client.start(RefundRequest, { email: 'Where is ord_1?', customer: 'alice' }, { id: 'run-stop' });
+    await worker.drain();
+
+    expect(await client.getStatus('run-stop')).toMatchObject({ status: 'completed', output: { text: 'It was delivered.' } });
+    expect(world.calls.map((call) => call.tool)).toEqual(['find-order']);
+  });
+
   it('waits for an approval across a restart, days later, and runs the tool once it comes', async () => {
     const model = new FakeModel(refundAnswers());
     const first = await boot(model);
