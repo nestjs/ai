@@ -7,6 +7,7 @@ import type { AiCaller } from '../interfaces/ai-tool.interface.js';
 import type { AiUsageEvent } from '../interfaces/ai-usage.interface.js';
 import type { AiModels, ResolvedModel } from '../models/ai-models.service.js';
 import type { AiToolProgress, AiTools } from '../tools/ai-tools.service.js';
+import { settleApprovals } from './approvals.js';
 import { assertPolicyLevels, labelOf, resolveModelPolicy, type PolicyLevels, type PolicyPlan, type StepAttempt } from './model-policy.js';
 import { toMilliseconds } from '../utils/duration.util.js';
 import { validateBudget } from '../utils/usage.util.js';
@@ -35,6 +36,7 @@ export interface CallPlan extends PolicyPlan {
   instructions?: string;
   messages: ModelMessage[];
   tools?: ToolSet;
+  toolApproval?: ReturnType<AiTools['toolApproval']>;
   toolChoice?: AiToolChoice;
   caller: AiCaller;
   listeners: Array<(event: AiUsageEvent) => void | Promise<void>>;
@@ -45,7 +47,7 @@ export interface CallPlan extends PolicyPlan {
    * The attempt whose tools may run, set by the step. A tool that starts means the model has answered: the attempt
    * commits (no timeout, retry or fallback from then on), so that no tool runs twice.
    */
-  running?: StepAttempt;
+  running?: Pick<StepAttempt, 'commit' | 'emit'>;
 }
 
 /**
@@ -91,6 +93,7 @@ export function createCallPlan(
   const selected = options.tools?.length
     ? tools.select(options.tools, { caller, onExecute, onProgress, execute: toolExecution })
     : undefined;
+  const toolApproval = options.tools?.length && toolExecution ? tools.toolApproval(options.tools) : undefined;
   const maxSteps = options.maxSteps ?? defaults.maxSteps ?? DEFAULT_MAX_STEPS;
   if (!Number.isInteger(maxSteps) || maxSteps < 1) {
     throw new AiConfigurationError(`\`maxSteps\` must be a whole number of at least 1. Got ${String(maxSteps)}.`);
@@ -127,8 +130,9 @@ export function createCallPlan(
     maxSteps,
     ...(budget && { budget }),
     ...(options.instructions !== undefined && { instructions: options.instructions }),
-    messages: messagesOf(options),
+    messages: messagesOf(options, toolExecution && selected ? Object.keys(selected) : []),
     ...(selected && { tools: selected }),
+    ...(toolApproval && { toolApproval }),
     ...(options.toolChoice !== undefined && { toolChoice: options.toolChoice }),
     caller,
     chunkTimeouts,
@@ -182,7 +186,7 @@ function fallbacks(
   return references.map((reference) => models.resolve(reference));
 }
 
-function messagesOf(options: AiCallOptions): ModelMessage[] {
+function messagesOf(options: AiCallOptions, runnable: readonly string[]): ModelMessage[] {
   const { prompt, messages } = options;
   if (prompt !== undefined && messages !== undefined) {
     throw new AiConfigurationError('Pass `prompt` or `messages`, not both.');
@@ -191,7 +195,7 @@ function messagesOf(options: AiCallOptions): ModelMessage[] {
     return [{ role: 'user', content: prompt }];
   }
   if (Array.isArray(messages) && messages.length > 0) {
-    return [...messages];
+    return settleApprovals(messages, runnable);
   }
   throw new AiConfigurationError('Pass `prompt` (a string) or `messages` (a non-empty array of model messages).');
 }

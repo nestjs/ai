@@ -61,6 +61,12 @@ const logger = new Logger('AiModule');
 /** `ai`'s argument errors, which no retry or other model fixes. */
 const CALLER_MISTAKES = new Set(['AI_InvalidPromptError', 'AI_InvalidArgumentError', 'AI_InvalidMessageRoleError', 'AI_MessageConversionError']);
 
+/** What stops a call: inside a resilient entrypoint (or `ResilienceContext.run()`), its attempt's signal too. */
+export function callSignal(plan: { signal: AbortSignal }): AbortSignal {
+  const ambient = new ResilienceContext().signal;
+  return ambient ? AbortSignal.any([plan.signal, ambient]) : plan.signal;
+}
+
 /**
  * Runs one model call (a step) under the call's policies: the model's own (retry, timeout, or the application's),
  * then each fallback model's, through `executeObservable()`, so that the outcome is committed once a chunk reaches
@@ -143,9 +149,7 @@ export function runStep<T, M extends PolicyModel = ResolvedModel>(
     return ResiliencePolicy.wrap(...policies);
   };
 
-  // Inside a resilient entrypoint (or `ResilienceContext.run()`), its attempt's signal stops the call too.
-  const ambient = new ResilienceContext().signal;
-  const signal = ambient ? AbortSignal.any([plan.signal, ambient]) : plan.signal;
+  const signal = callSignal(plan);
 
   return new Promise((resolve, reject) => {
     let outcome: { value: T; attempt: StepAttempt<M> } | undefined;

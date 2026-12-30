@@ -46,6 +46,7 @@ export type {
   AiSchema,
   AiStep,
   AiTextResult,
+  AiPendingToolCall,
   AiToolCall,
   AiToolChoice,
   AiToolResult,

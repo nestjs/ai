@@ -13,6 +13,7 @@ import type { StepOutcome } from '../runtime/steps.js';
 import { AiService } from '../services/ai.service.js';
 import { AiTools } from '../tools/ai-tools.service.js';
 import { INTERNAL_ERROR_MESSAGE } from '../utils/errors.util.js';
+import { toolMessage } from '../utils/tool-message.util.js';
 import { addCost, addUsage, validateBudget, ZERO_USAGE } from '../utils/usage.util.js';
 import type {
   AiAgentRunOptions,
@@ -255,8 +256,16 @@ export class AiAgents {
       throw new AiConfigurationError('AiAgents.run() takes options: { prompt } or { messages }, and the rest.');
     }
     const { tools, prompt: _prompt, messages: _messages, ...rest } = options;
-    const names = tools?.length ? this.tools().resolve(tools).map((entry) => entry.name) : [];
+    const entries = tools?.length ? this.tools().resolve(tools) : [];
+    const names = entries.map((entry) => entry.name);
     const approve = options.approve ?? [];
+    for (const { name, needsApproval } of entries) {
+      if (needsApproval && !approve.includes(name)) {
+        throw new AiConfigurationError(
+          `"${name}" has \`needsApproval\`, which durable runs don't evaluate: list it in \`approve\`, so that its calls wait.`,
+        );
+      }
+    }
     for (const name of approve) {
       if (!names.includes(name)) {
         throw new AiConfigurationError(`\`approve\` names "${name}", which is not one of the run's \`tools\`.`);
@@ -328,24 +337,6 @@ function callOptions(settings: AgentSettings): AiCallOptions {
   return { ...rest, tools, caller: { ...(caller?.user !== undefined && { user: caller.user }), ...(caller?.scopes && { scopes: caller.scopes }) } };
 }
 
-/** The results of tool calls as the tool message the model reads next. */
-function toolMessage(results: AiToolResult[]): ModelMessage {
-  return {
-    role: 'tool',
-    content: results.map((result) => ({
-      type: 'tool-result' as const,
-      toolCallId: result.toolCallId,
-      toolName: result.toolName,
-      output:
-        result.error !== undefined
-          ? { type: 'error-text' as const, value: result.error }
-          : typeof result.output === 'string'
-            ? { type: 'text' as const, value: result.output }
-            : { type: 'json' as const, value: (result.output ?? null) as never },
-    })),
-  };
-}
-
 function resultOf(state: AgentState): AiTextResult {
   const final = state.steps[state.steps.length - 1]!;
   return {
@@ -356,6 +347,8 @@ function resultOf(state: AgentState): AiTextResult {
     ...(state.cost !== undefined && { cost: state.cost }),
     toolCalls: state.steps.flatMap((step) => step.toolCalls),
     toolResults: state.steps.flatMap((step) => step.toolResults),
+    // A run waits for its approvals before it goes on.
+    pendingApprovals: [],
     responseMessages: state.responseMessages,
     model: final.model,
   };

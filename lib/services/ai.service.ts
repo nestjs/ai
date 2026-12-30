@@ -119,6 +119,14 @@ export class AiService {
       },
       (event) => this.report(plan, event),
     );
+    if (result.pendingApprovals.length > 0) {
+      const names = result.pendingApprovals.map((call) => call.toolName).join(', ');
+      throw new AiOutputError(
+        `The model called ${names}, which waits for a person's approval, and gave no answer. Use \`generateText()\` for ` +
+          'agent functions that may ask.',
+        result.text,
+      );
+    }
     if (output === undefined) {
       throw new AiOutputError(
         `The model was still calling tools after ${plan.maxSteps} step(s), and gave no answer. Raise \`maxSteps\`.`,

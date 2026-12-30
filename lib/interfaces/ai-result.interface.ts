@@ -25,6 +25,14 @@ export interface AiToolResult extends AiToolCall {
   error?: string;
 }
 
+/** A tool call that waits for a person's approval (`needsApproval`). */
+export interface AiPendingToolCall extends AiToolCall {
+  /** What the answer names: `{ type: 'tool-approval-response', approvalId, approved, reason? }`, in a `tool` message. */
+  approvalId: string;
+  /** Why it asks, when the agent function says so. Needs `ai` 7.0.82 or later. */
+  reason?: string;
+}
+
 /** One model call of a text generation, with the tool calls it made and their results. */
 export interface AiStep {
   index: number;
@@ -51,6 +59,12 @@ export interface AiTextResult {
   cost?: number;
   toolCalls: AiToolCall[];
   toolResults: AiToolResult[];
+  /**
+   * The tool calls that wait for a person's approval: the call ended for them. To go on, call again with the
+   * conversation, `responseMessages` and an answer to each; what the approved calls returned is then in that call's
+   * `responseMessages`. Empty when none waits.
+   */
+  pendingApprovals: AiPendingToolCall[];
   /** The assistant and tool messages of every step, to append to a conversation. */
   responseMessages: ModelMessage[];
   /** The model of the last step. */
