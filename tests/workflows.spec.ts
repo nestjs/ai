@@ -43,6 +43,33 @@ class StoreTools {
   }
 }
 
+let now = 0;
+
+@Injectable()
+class CourierTools {
+  constructor(private readonly world: World) {}
+
+  @AgentFunction({ name: 'book-courier', inputSchema: z.object({ day: z.iso.date().transform((day) => new Date(day)) }) })
+  book(input: { day: Date }, ctx: AgentFunctionContext) {
+    this.world.calls.push({ tool: 'book-courier', input, user: ctx.user });
+    return { weekday: input.day.getUTCDay() };
+  }
+
+  @AgentFunction({ name: 'log-visit', inputSchema: z.object({}).transform(() => ({ at: new Date(now++) })) })
+  log(input: { at: Date }, ctx: AgentFunctionContext) {
+    this.world.calls.push({ tool: 'log-visit', input, user: ctx.user });
+  }
+}
+
+@Workflow('courier')
+class Courier {
+  constructor(private readonly agents: AiAgents) {}
+
+  run(ctx: WorkflowContext) {
+    return this.agents.run(ctx, { prompt: 'Book a courier', tools: [CourierTools], approve: ['book-courier', 'log-visit'] });
+  }
+}
+
 @Workflow('refund-request')
 class RefundRequest {
   constructor(private readonly agents: AiAgents) {}
@@ -96,7 +123,7 @@ describe('durable agent runs', () => {
         AiModule.forRoot({ models: { default: model }, defaults: { retry: false, ...defaults } }),
         AiWorkflowsModule,
       ],
-      providers: [{ provide: World, useValue: world }, StoreTools, RefundRequest],
+      providers: [{ provide: World, useValue: world }, StoreTools, RefundRequest, CourierTools, Courier],
     }).compile();
     app.useLogger(false);
     app.get(WorkflowStorage).registerSource(store);
@@ -175,6 +202,36 @@ describe('durable agent runs', () => {
     // Each model call was made once: the replay read the first two from the journal.
     expect(model.calls).toHaveLength(3);
     expect(await second.agents.pendingApprovals('run-2')).toEqual([]);
+  });
+
+  it('runs a tool with the `Date` its schema makes, though the journal has its string', async () => {
+    const model = new FakeModel([
+      { toolCalls: [{ name: 'book-courier', input: { day: '2027-01-05' } }] },
+      (call) => JSON.stringify(call.toolResults[0]!.output),
+    ]);
+    const first = await boot(model);
+    await first.client.start(Courier, {}, { id: 'run-date' });
+    await first.worker.drain();
+    const [pending] = await first.agents.pendingApprovals('run-date');
+    expect(pending!.input).toEqual({ day: '2027-01-05T00:00:00.000Z' });
+
+    const second = await restart(first.app, model);
+    await second.agents.approve(pending!.key);
+    await second.worker.drain();
+
+    expect(world.calls.map((call) => call.input)).toEqual([{ day: new Date('2027-01-05') }]);
+    expect(await second.client.getStatus('run-date')).toMatchObject({ status: 'completed', output: { text: '{"weekday":2}' } });
+  });
+
+  it('runs a tool with the input the person approved when its schema makes another one by then', async () => {
+    const { client, worker, agents } = await boot(new FakeModel([{ toolCalls: [{ name: 'log-visit', input: {} }] }, 'Done.']));
+    await client.start(Courier, {}, { id: 'run-now' });
+    await worker.drain();
+    const [pending] = await agents.pendingApprovals('run-now');
+    await agents.approve(pending!.key);
+    await worker.drain();
+
+    expect(world.calls.map((call) => call.input)).toEqual([pending!.input]);
   });
 
   it('does not run a rejected call, and tells the model why', async () => {

@@ -11,8 +11,9 @@ import type { AiUsage } from '../interfaces/ai-usage.interface.js';
 import { assertWithinBudget } from '../runtime/agent-loop.js';
 import type { StepOutcome } from '../runtime/steps.js';
 import { AiService } from '../services/ai.service.js';
-import { AiTools } from '../tools/ai-tools.service.js';
+import { AiTools, type AiToolEntry } from '../tools/ai-tools.service.js';
 import { INTERNAL_ERROR_MESSAGE } from '../utils/errors.util.js';
+import { isSameInput, type OriginalInput } from '../utils/original-input.util.js';
 import { toolMessage } from '../utils/tool-message.util.js';
 import { addCost, addUsage, validateBudget, ZERO_USAGE } from '../utils/usage.util.js';
 import type {
@@ -141,7 +142,7 @@ export class AiAgents {
       assertWithinBudget(settings, state.usage, state.cost);
 
       const index = state.index;
-      const { outcome, attempts } = await ctx.step(`model-${index}`, (step) =>
+      const { outcome, attempts, originals } = await ctx.step(`model-${index}`, (step) =>
         this.ai()
           .callModel(callOptions(settings), { index, messages: state.messages, signal: step.signal })
           .catch((error: unknown) => {
@@ -150,7 +151,7 @@ export class AiAgents {
           }),
       );
       const step = outcome.step as StepOutcome['step'];
-      const results = await this.runTools(ctx, settings, state, index, step);
+      const results = await this.runTools(ctx, settings, state, index, step, originals);
 
       state.messages.push(...(outcome.responseMessages as ModelMessage[]));
       state.responseMessages.push(...(outcome.responseMessages as ModelMessage[]));
@@ -181,6 +182,7 @@ export class AiAgents {
     state: AgentState,
     index: number,
     step: StepOutcome['step'],
+    originals: readonly OriginalInput[] = [],
   ): Promise<AiToolResult[]> {
     // A call's id names its approval, its wait and its step: two calls with one id can't be told apart.
     const ids = new Set<string>();
@@ -235,7 +237,9 @@ export class AiAgents {
             return { ...call, error: `There is no tool named "${call.toolName}"` };
           }
           try {
-            const output = await tools.call(entry, call.input, settings.caller ?? {}, {
+            const original = originals.find(({ toolCallId }) => toolCallId === call.toolCallId);
+            const input = original ? await restoreInput(entry, call.input, original.input) : call.input;
+            const output = await tools.call(entry, input, settings.caller ?? {}, {
               toolCallId: call.toolCallId,
               messages: state.messages,
               abortSignal: toolStep.signal,
@@ -317,6 +321,15 @@ export const AGENT_WORKFLOW = 'nestjs-ai.agent';
 // The step's index keeps the key unique when a provider reuses tool call ids across responses (TGI gives each one "0").
 export function approvalKey(runId: string, index: number, toolCallId: string): string {
   return `${runId}:${index}:${toolCallId}`;
+}
+
+/**
+ * The journaled `input`, which is JSON, as the schema makes it of the `original` one: with its `Date`s, not their
+ * strings. When the schema makes another one of it by now (a default of the current time), what is journaled counts.
+ */
+async function restoreInput({ inputSchema }: AiToolEntry, input: unknown, original: unknown): Promise<unknown> {
+  const made = await inputSchema.validate?.(original);
+  return made?.success && isSameInput(made.value, input) ? made.value : input;
 }
 
 function initialMessages(options: AiAgentRunOptions): ModelMessage[] {

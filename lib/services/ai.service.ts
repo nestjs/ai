@@ -23,6 +23,7 @@ import { runStep } from '../runtime/model-policy.js';
 import { generateStep, type StepOutcome } from '../runtime/steps.js';
 import { AiTextStream } from '../runtime/text-stream.js';
 import { AiTools } from '../tools/ai-tools.service.js';
+import { originalInputs, type OriginalInput } from '../utils/original-input.util.js';
 import { toModelSchema } from '../utils/schema.util.js';
 
 const NEVER_ABORTED = new AbortController().signal;
@@ -159,14 +160,15 @@ export class AiService {
   async callModel(
     options: AiCallOptions,
     { index, messages, signal }: { index: number; messages: ModelMessage[]; signal: AbortSignal },
-  ): Promise<{ outcome: StepOutcome; attempts: number }> {
+  ): Promise<{ outcome: StepOutcome; attempts: number; originals?: OriginalInput[] }> {
     const plan = this.plan({ ...options, prompt: undefined, messages }, signal, false);
     const { value, attempts } = await runStep(plan, async (attempt) => {
       const outcome = await generateStep(plan, index, plan.messages, attempt);
       this.report(plan, usageEvent(plan, attempt, outcome, false));
       return outcome;
     });
-    return { outcome: value, attempts };
+    const originals = originalInputs(value.step.toolCalls);
+    return { outcome: value, attempts, ...(originals.length > 0 && { originals }) };
   }
 
   private plan(options: AiCallOptions, signal: AbortSignal, toolExecution = true): CallPlan {

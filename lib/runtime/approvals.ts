@@ -1,7 +1,8 @@
-import { asSchema, isDeepEqualData, type ModelMessage, type ToolContent, type ToolModelMessage, type UIMessageChunk } from 'ai';
+import { asSchema, type ModelMessage, type ToolContent, type ToolModelMessage, type UIMessageChunk } from 'ai';
 import { AiConfigurationError, AiToolError } from '../errors/ai.errors.js';
 import type { AiToolCall, AiToolResult } from '../interfaces/ai-result.interface.js';
 import { INTERNAL_ERROR_MESSAGE } from '../utils/errors.util.js';
+import { isSameInput } from '../utils/original-input.util.js';
 import { toolMessage } from '../utils/tool-message.util.js';
 import type { CallPlan } from './call-plan.js';
 import { callSignal } from './model-policy.js';
@@ -97,16 +98,18 @@ export async function runApprovedCalls(plan: CallPlan, emit: (chunk: UIMessageCh
 async function runApprovedCall(plan: CallPlan, call: AiToolCall, schemaInput: unknown, abortSignal: AbortSignal): Promise<AiToolResult> {
   const tool = plan.tools![call.toolName]!;
   try {
-    // As `ai` does: the history may have changed since. The function gets the input the person saw, not `checked.value`,
-    // which would be transformed twice when `ai` is too old to keep the original input.
+    // As `ai` does: the history may have changed since. It may also have been stored as JSON, where a `Date` is a string:
+    // the function gets `checked.value` when that is what the person saw. It may not be when `ai` is too old to keep the
+    // original input, which would be transformed twice.
     const checked = await asSchema(tool.inputSchema).validate?.(schemaInput);
     if (checked && !checked.success) {
       throw new AiToolError(`Invalid input: ${checked.error.message}`, call.toolName);
     }
-    if (checked && schemaInput !== call.input && !isDeepEqualData(checked.value, call.input)) {
+    const restored = checked !== undefined && isSameInput(checked.value, call.input);
+    if (checked && !restored && schemaInput !== call.input) {
       throw new AiToolError('Invalid input: it is not the one the person approved', call.toolName);
     }
-    const output: unknown = await tool.execute!(call.input, { toolCallId: call.toolCallId, messages: plan.messages, abortSignal } as never);
+    const output: unknown = await tool.execute!(restored ? checked.value : call.input, { toolCallId: call.toolCallId, messages: plan.messages, abortSignal } as never);
     return { ...call, output };
   } catch (error) {
     return { ...call, error: error instanceof AiToolError ? error.message : INTERNAL_ERROR_MESSAGE };
