@@ -13,7 +13,7 @@ import type { StepOutcome } from '../runtime/steps.js';
 import { AiService } from '../services/ai.service.js';
 import { AiTools, type AiToolEntry } from '../tools/ai-tools.service.js';
 import { INTERNAL_ERROR_MESSAGE } from '../utils/errors.util.js';
-import { isSameInput, type OriginalInput } from '../utils/original-input.util.js';
+import { restoreTypes, type OriginalInput } from '../utils/original-input.util.js';
 import { toolMessage } from '../utils/tool-message.util.js';
 import { addCost, addUsage, validateBudget, ZERO_USAGE } from '../utils/usage.util.js';
 import type {
@@ -325,11 +325,11 @@ export function approvalKey(runId: string, index: number, toolCallId: string): s
 
 /**
  * The journaled `input`, which is JSON, as the schema makes it of the `original` one: with its `Date`s, not their
- * strings. When the schema makes another one of it by now (a default of the current time), what is journaled counts.
+ * strings. Where the schema makes another value by now (a default of the current time), the journaled one counts.
  */
 async function restoreInput({ inputSchema }: AiToolEntry, input: unknown, original: unknown): Promise<unknown> {
   const made = await inputSchema.validate?.(original);
-  return made?.success && isSameInput(made.value, input) ? made.value : input;
+  return made?.success ? restoreTypes(made.value, input) : input;
 }
 
 function initialMessages(options: AiAgentRunOptions): ModelMessage[] {

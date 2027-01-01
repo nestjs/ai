@@ -27,6 +27,31 @@ export function isSameInput(a: unknown, b: unknown): boolean {
   return isDeepEqualData(a, b) || (json !== undefined && isDeepEqualData(json, toJson(b)));
 }
 
+/**
+ * The journaled input, which is JSON, with the types of the one its schema `made` again: what the two have in common is
+ * taken from `made`. The rest, such as a default of the current time, keeps its journaled value, a date as a `Date`.
+ */
+export function restoreTypes(made: unknown, journaled: unknown): unknown {
+  if (isSameInput(made, journaled)) {
+    return made;
+  }
+  if (made instanceof Date && typeof journaled === 'string') {
+    const date = new Date(journaled);
+    return date.toJSON() === journaled ? date : journaled;
+  }
+  if (Array.isArray(made) && Array.isArray(journaled)) {
+    return journaled.map((item, index) => restoreTypes(made[index], item));
+  }
+  if (isPlainObject(made) && isPlainObject(journaled)) {
+    return Object.fromEntries(Object.entries(journaled).map(([key, value]) => [key, restoreTypes(made[key], value)]));
+  }
+  return journaled;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && Object.getPrototypeOf(value) === Object.prototype;
+}
+
 /** `value` as it comes back from JSON; `undefined` when it can't be JSON (a `bigint`). */
 function toJson(value: unknown): unknown {
   try {
