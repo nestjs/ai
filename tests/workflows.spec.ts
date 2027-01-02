@@ -19,6 +19,7 @@ import {
 import * as z from 'zod';
 import { AgentFunction, AiModule, type AgentFunctionContext, type AiCallDefaults } from '../lib/index.js';
 import { FakeModel, type FakeAnswer, type FakeModelCall } from '../lib/testing/index.js';
+import { restoreTypes } from '../lib/utils/original-input.util.js';
 import { AiAgents, AiWorkflowsModule } from '../lib/workflows/index.js';
 
 /** What the tools did, across "processes". */
@@ -40,6 +41,37 @@ class StoreTools {
   refund({ orderId }: { orderId: string }, ctx: AgentFunctionContext) {
     this.world.calls.push({ tool: 'refund', input: { orderId }, user: ctx.user, idempotencyKey: ctx.idempotencyKey });
     return { refunded: orderId };
+  }
+}
+
+let now = 0;
+const visit = z.object({
+  day: z.iso.date().transform((day) => new Date(day)),
+  at: z.iso.datetime().default(() => new Date(now++).toISOString()).transform((at) => new Date(at)),
+});
+
+@Injectable()
+class CourierTools {
+  constructor(private readonly world: World) {}
+
+  @AgentFunction({ name: 'book-courier', inputSchema: z.object({ day: z.iso.date().transform((day) => new Date(day)) }) })
+  book(input: { day: Date }, ctx: AgentFunctionContext) {
+    this.world.calls.push({ tool: 'book-courier', input, user: ctx.user });
+    return { weekday: input.day.getUTCDay() };
+  }
+
+  @AgentFunction({ name: 'log-visits', inputSchema: z.object({ visits: z.array(visit) }) })
+  log(input: { visits: z.output<typeof visit>[] }, ctx: AgentFunctionContext) {
+    this.world.calls.push({ tool: 'log-visits', input, user: ctx.user });
+  }
+}
+
+@Workflow('courier')
+class Courier {
+  constructor(private readonly agents: AiAgents) {}
+
+  run(ctx: WorkflowContext) {
+    return this.agents.run(ctx, { prompt: 'Book a courier', tools: [CourierTools], approve: ['book-courier', 'log-visits'] });
   }
 }
 
@@ -96,7 +128,7 @@ describe('durable agent runs', () => {
         AiModule.forRoot({ models: { default: model }, defaults: { retry: false, ...defaults } }),
         AiWorkflowsModule,
       ],
-      providers: [{ provide: World, useValue: world }, StoreTools, RefundRequest],
+      providers: [{ provide: World, useValue: world }, StoreTools, RefundRequest, CourierTools, Courier],
     }).compile();
     app.useLogger(false);
     app.get(WorkflowStorage).registerSource(store);
@@ -175,6 +207,46 @@ describe('durable agent runs', () => {
     // Each model call was made once: the replay read the first two from the journal.
     expect(model.calls).toHaveLength(3);
     expect(await second.agents.pendingApprovals('run-2')).toEqual([]);
+  });
+
+  it('runs a tool with the `Date` its schema makes, though the journal has its string', async () => {
+    const model = new FakeModel([
+      { toolCalls: [{ name: 'book-courier', input: { day: '2027-01-05' } }] },
+      (call) => JSON.stringify(call.toolResults[0]!.output),
+    ]);
+    const first = await boot(model);
+    await first.client.start(Courier, {}, { id: 'run-date' });
+    await first.worker.drain();
+    const [pending] = await first.agents.pendingApprovals('run-date');
+    expect(pending!.input).toEqual({ day: '2027-01-05T00:00:00.000Z' });
+
+    const second = await restart(first.app, model);
+    await second.agents.approve(pending!.key);
+    await second.worker.drain();
+
+    expect(world.calls.map((call) => call.input)).toEqual([{ day: new Date('2027-01-05') }]);
+    expect(await second.client.getStatus('run-date')).toMatchObject({ status: 'completed', output: { text: '{"weekday":2}' } });
+  });
+
+  it('runs a tool with the input the person approved when its schema makes another one by then', async () => {
+    const input = { visits: [{ day: '2027-01-05' }] };
+    const { client, worker, agents } = await boot(new FakeModel([{ toolCalls: [{ name: 'log-visits', input }] }, 'Done.']));
+    await client.start(Courier, {}, { id: 'run-now' });
+    await worker.drain();
+    const [pending] = await agents.pendingApprovals('run-now');
+    const { visits } = pending!.input as { visits: { day: string; at: string }[] };
+    await agents.approve(pending!.key);
+    await worker.drain();
+
+    expect(world.calls.map((call) => call.input)).toEqual([{ visits: [{ day: new Date('2027-01-05'), at: new Date(visits[0]!.at) }] }]);
+  });
+
+  it.each([
+    ['a text where the schema makes a `Date` by now', { day: new Date(0) }, { day: 'Monday' }],
+    ['a field the schema drops by now', {}, { day: 'Monday' }],
+    ['an input that is another type by now', [new Date(0)], { day: 'Monday' }],
+  ])('keeps %s as the journal has it', (_case, made, journaled) => {
+    expect(restoreTypes(made, journaled)).toEqual(journaled);
   });
 
   it('does not run a rejected call, and tells the model why', async () => {

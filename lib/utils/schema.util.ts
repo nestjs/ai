@@ -1,6 +1,7 @@
 import { jsonSchema, type Schema } from 'ai';
 import { AiConfigurationError } from '../errors/ai.errors.js';
 import type { AiSchema, AiSchemaResult } from '../interfaces/ai-schema.interface.js';
+import { keepOriginal } from './original-input.util.js';
 
 /** JSON Schema drafts, in order of preference: what `ai` sends providers, then what MCP uses. */
 const TARGETS = ['draft-07', 'draft-2020-12'] as const;
@@ -65,9 +66,11 @@ export function toModelSchema<T = unknown>(schema: AiSchema, where: string, { ob
   const result = jsonSchema<T>(root as Parameters<typeof jsonSchema>[0], {
     validate: async (value) => {
       const outcome = (await standard.validate(value)) as AiSchemaResult<T>;
-      return outcome.issues
-        ? { success: false, error: new TypeError(formatIssues(outcome.issues)) }
-        : { success: true, value: outcome.value };
+      if (outcome.issues) {
+        return { success: false, error: new TypeError(formatIssues(outcome.issues)) };
+      }
+      keepOriginal(outcome.value, value);
+      return { success: true, value: outcome.value };
     },
   });
   converted.set(schema, { schema: result as Schema<unknown>, rootType: root.type });

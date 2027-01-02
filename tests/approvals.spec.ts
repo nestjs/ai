@@ -71,6 +71,15 @@ class ShopTools {
   }
 
   @AgentFunction({
+    name: 'book-courier',
+    inputSchema: z.object({ day: z.iso.date().transform((day) => new Date(day)) }),
+    needsApproval: true,
+  })
+  bookCourier({ day }: { day: Date }) {
+    ran.push(`courier on ${day.getUTCDate()}`);
+  }
+
+  @AgentFunction({
     name: 'broken-check',
     needsApproval: () => {
       throw new Error('settings are down');
@@ -306,6 +315,25 @@ describe('agent functions that need approval', () => {
 
     expect(ran).toEqual([]);
     expect(JSON.stringify(model.lastCall!.options.prompt)).toContain('not the one the person approved');
+  });
+
+  it.runIf('StreamProviderError' in aiSdk)('runs an approved call with a `Date` after the history was stored as JSON', async () => {
+    const { ai } = await setup({ toolCalls: [{ name: 'book-courier', input: { day: '2027-01-05' } }] }, 'Booked.');
+    const first = await ai.generateText({ messages: START, tools: TOOLS });
+    const history = JSON.parse(JSON.stringify([...START, ...first.responseMessages])) as ModelMessage[];
+    await ai.generateText({ messages: [...history, answer(first.pendingApprovals[0]!, true)], tools: TOOLS });
+
+    expect(ran).toEqual(['courier on 5']);
+  });
+
+  it('does not run an approved call whose `Date` was changed in the stored history', async () => {
+    const { ai, model } = await setup({ toolCalls: [{ name: 'book-courier', input: { day: '2027-01-05' } }] }, 'Sorry.');
+    const first = await ai.generateText({ messages: START, tools: TOOLS });
+    const history = JSON.parse(JSON.stringify(first.responseMessages).replace('2027-01-05T', '2027-01-06T')) as ModelMessage[];
+    await ai.generateText({ messages: [...START, ...history, answer(first.pendingApprovals[0]!, true)], tools: TOOLS });
+
+    expect(ran).toEqual([]);
+    expect(JSON.stringify(model.lastCall!.options.prompt)).toContain('Invalid input');
   });
 
   it('tells the model when the input of an approved call is not what the schema allows', async () => {
